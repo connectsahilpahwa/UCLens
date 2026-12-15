@@ -12,30 +12,40 @@ MAX_ROWS = 8  # keeps prompts small for free-tier token limits
 
 def build_crew(index: UseCaseIndex, question: str, history: str, model: str, api_key: str, base_url: str = "") -> Crew:
     @tool("search_usecases")
-    def search_usecases(query: str, top_k: int = 5) -> str:
+    def search_usecases(query: str) -> str:
         """Semantic keyword search over use case names, descriptions, SAP T-codes, OCR/AI components and applications.
         Use for 'which use cases do X / use app Y / use T-code Z' questions. Returns the best matching records."""
-        res = index.search(query, k=min(int(top_k), MAX_ROWS))
+        res = index.search(query, k=MAX_ROWS)
         if res.empty:
             return "NO MATCHES FOUND."
-        return "\n".join(brief(r) for _, r in res.iterrows())
+        return "\n".join(brief(r) for _, r in res.head(6).iterrows())
 
     @tool("filter_usecases")
-    def filter_usecases(business_unit: str = "", use_case_type: str = "", phase: str = "", compliance: str = "",
-                        geography: str = "", application: str = "", complexity: str = "", owner: str = "",
-                        count_by: str = "") -> str:
-        """Exact filtering and counting on structured columns. All arguments optional text (case-insensitive contains).
+    def filter_usecases(filters_json: str) -> str:
+        """Exact filtering and counting on structured columns. Pass ONE JSON object as a string, using only the keys you need.
+        Allowed keys: business_unit, use_case_type, phase, compliance, geography, application, complexity, owner, count_by.
         phase examples: Production, Hypercare, Build, Design. compliance examples: SOX, GxP, Non-SOX.
-        count_by (optional) = one column name, e.g. 'Business Unit', 'Current Phase', 'Use Case Type', to get counts and FTE totals."""
-        d = index.filter(**{"Business Unit": business_unit, "Use Case Type": use_case_type, "Current Phase": phase,
-                            "Compliance": compliance, "Geography": geography, "Applications Used": application,
-                            "Complexity": complexity, "Process Owner": owner})
+        count_by = a column name such as 'Business Unit', 'Current Phase' or 'Use Case Type' to get counts and FTE totals.
+        Examples: {"count_by": "Business Unit"}   or   {"business_unit": "Finance", "phase": "Production"}   or   {}"""
+        import json
+        try:
+            f = json.loads(filters_json) if filters_json and filters_json.strip() else {}
+            if not isinstance(f, dict):
+                f = {}
+        except Exception:
+            return "INVALID JSON. Pass an object like {\"business_unit\": \"Finance\"}."
+        g = lambda k: str(f.get(k, "") or "")
+        d = index.filter(**{"Business Unit": g("business_unit"), "Use Case Type": g("use_case_type"), "Current Phase": g("phase"),
+                            "Compliance": g("compliance"), "Geography": g("geography"), "Applications Used": g("application"),
+                            "Complexity": g("complexity"), "Process Owner": g("owner")})
         if d.empty:
             return "NO MATCHES FOUND."
-        head = f"TOTAL MATCHING USE CASES: {len(d)}; total FTE saved: {round(float(d['FTE Saved'].replace('', 0).astype(float).sum()), 1)}\n"
+        count_by = g("count_by")
+        fte = round(float(d["FTE Saved"].replace("", 0).astype(float).sum()), 1)
+        head = f"TOTAL MATCHING USE CASES: {len(d)}; total FTE saved: {fte}\n"
         if count_by and count_by in d.columns:
-            g = d.groupby(count_by).size().sort_values(ascending=False)
-            return head + "\n".join(f"{k}: {v}" for k, v in g.items())
+            grp = d.groupby(count_by).size().sort_values(ascending=False)
+            return head + "\n".join(f"{k}: {v}" for k, v in grp.items())
         return head + f"(showing up to {MAX_ROWS})\n" + "\n".join(brief(r, 200) for _, r in d.head(MAX_ROWS).iterrows())
 
     llm = LLM(model=model, api_key=api_key or None, base_url=base_url or None, temperature=0.1, max_tokens=2500)
