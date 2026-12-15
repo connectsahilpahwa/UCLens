@@ -38,7 +38,7 @@ def build_crew(index: UseCaseIndex, question: str, history: str, model: str, api
             return head + "\n".join(f"{k}: {v}" for k, v in g.items())
         return head + f"(showing up to {MAX_ROWS})\n" + "\n".join(brief(r, 200) for _, r in d.head(MAX_ROWS).iterrows())
 
-    llm = LLM(model=model, api_key=api_key or None, base_url=base_url or None, temperature=0.1, max_tokens=900)
+    llm = LLM(model=model, api_key=api_key or None, base_url=base_url or None, temperature=0.1, max_tokens=2500)
     agent = Agent(
         role="Intelligent Usecase Search Agent",
         goal="Find the use cases in the company tracker that answer the manager's question, using only tool results.",
