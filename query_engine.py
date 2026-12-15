@@ -5,7 +5,7 @@ import datetime as dt
 from dataclasses import dataclass
 import pandas as pd
 from sklearn.metrics.pairwise import linear_kernel
-from data import SHOW_COLS, DESC, TECH
+from data import SEARCH_COLS, SHOW_COLS, DESC, TECH
 
 NONE_MSG = "**No result found in the use case tracker details.**"
 
@@ -24,7 +24,10 @@ that have has with from for and the are is of in on to by per a an do does can w
 number count total sum average avg mean each every wise across breakdown split distribution grouped top highest lowest most least
 largest biggest smallest best fewest maximum minimum max min bottom first than more less those these it its be been were was
 get display need want like related regarding between under over into out up down as at or not no yes also only just should
-would could will shall may might must team teams business unit units saved saving owned owner owners assigned responsible bot bots robot robots solution solutions""".split())
+would could will shall may might must know kindly let currently current present tracker portfolio data record records
+see view check provide display their his her them he she own owns owning handle handles handled handling managed manages
+bring got there's available exist exists different distinct unique name names overall along respective against
+would could will shall may might must team teams business unit units save saves saved saving owned owner owners assigned responsible bot bots robot robots solution solutions""".split())
 SYN = {"bill": "invoice", "bills": "invoice", "billing": "invoice", "supplier": "vendor", "suppliers": "vendor", "scan": "ocr",
        "scanning": "ocr", "scanned": "ocr", "extraction": "ocr", "extract": "ocr", "idp": "ocr", "agents": "agentic",
        "genai": "llm", "chatbot": "assistant", "hire": "onboarding", "joiner": "onboarding", "joiners": "onboarding",
@@ -58,11 +61,18 @@ METRICS = [(r"\bfte\b|full[- ]time", "FTE Saved"), (r"net (annual )?benefit|savi
            (r"\broi\b", "3-Year ROI %"), (r"payback", "Payback (months)"), (r"hours saved|annual hours", "Annual Hours Saved"),
            (r"volume", "Monthly Volume (transactions)"), (r"priority", "Priority Score (1-3)"), (r"success rate", "Bot Success Rate %"),
            (r"exception rate", "Exception Rate %"), (r"accuracy", "Output Accuracy %")]
-GROUPS = [(r"business units?|\bbus?\b|department|division|function", "Business Unit"), (r"phases?|stages?|status", "Current Phase"),
-          (r"\btypes?\b|categor", "Use Case Type"), (r"compliance", "Compliance"), (r"geograph|region|countr|location", "Geography"),
-          (r"complexity", "Complexity"), (r"\bimpact\b", "Business Impact"), (r"feasibility", "Feasibility"),
-          (r"platform", "Automation Platform"), (r"process area|process", "Process Area"), (r"owner", "Process Owner"),
-          (r"\brag\b", "RAG Status"), (r"application|\bapps?\b", "__app"), (r"quarter", "__quarter"), (r"year", "__year")]
+GROUPS = [(r"\b(?:bot\s*/?\s*)?(?:solution|bot) owners?\b|\bdevelopers?\b", "Bot / Solution Owner (Developer)"),
+          (r"\b(?:process )?smes?\b|\bsubject matter experts?\b", "Process SMEs"),
+          (r"\b(?:process[- ]?)?owners?\b|\bwho (?:owns|is owning)\b", "Process Owner"),
+          (r"\bbusiness units?\b|\bbus?\b|\bdepartments?\b|\bdivisions?\b|\bfunctions?\b", "Business Unit"),
+          (r"\bprocess areas?\b", "Process Area"), (r"\bphases?\b|\bstages?\b|\b(?<!rag )status\b", "Current Phase"),
+          (r"\btypes?\b|\bcategor(?:y|ies)\b", "Use Case Type"), (r"\bcompliances?\b", "Compliance"),
+          (r"\bgeograph(?:y|ies)\b|\bregions?\b|\bcountr(?:y|ies)\b|\blocations?\b", "Geography"),
+          (r"\bcomplexity\b", "Complexity"), (r"\bimpact\b", "Business Impact"), (r"\bfeasibility\b", "Feasibility"),
+          (r"\bplatforms?\b", "Automation Platform"), (r"\bprocess(?:es)?\b", "Process Area"), (r"\brag(?: status)?\b", "RAG Status"),
+          (r"\bapplications?\b|\bapps?\b", "__app"), (r"\bquarters?\b", "__quarter"), (r"\byears?\b", "__year")]
+MULTI = {"__app": "Applications Used", "Process SMEs": "Process SMEs",
+         "Bot / Solution Owner (Developer)": "Bot / Solution Owner (Developer)"}  # comma-separated cells
 SUP = r"\b(top|highest|largest|biggest|most|best|maximum|max|lowest|smallest|least|fewest|minimum|min|bottom)\b"
 ASC = r"lowest|smallest|least|fewest|minimum|\bmin\b|bottom"
 TRIG = r"\b(per|by|each|every|wise|across|breakdown|split|distribution|grouped)\b"
@@ -80,6 +90,9 @@ def _label(filters):
 def _run(index, q: str, limit: int = 10) -> Result:
     df = index.df.copy()
     ql = q.lower().strip()
+    ql = re.sub(r'["\u201c\u201d\u2018\u2019?!]', " ", ql)          # quotes around "Process Owner" etc.
+    ql = re.sub(r"\bi\.\s?a\.?\s*(?=\d)|\bi a\s+(?=\d)", "ia ", ql)  # spoken IDs: "I.A. 14"
+    ql = re.sub(r"-wise\b", " wise", ql).strip(" .")
     if not ql:
         return Result("none", "Please type a question.")
     num = lambda c: pd.to_numeric(df[c], errors="coerce")
@@ -173,8 +186,13 @@ def _run(index, q: str, limit: int = 10) -> Result:
         if n.lower() in w:
             w = w.replace(n.lower(), " ")
             m = pd.Series(False, index=df.index)
-            for c in PEOPLE: m |= df[c].astype(str).str.contains(n, regex=False)
-            filters.append(("Person", n)); masks.append(m); break
+            role = next((c for p, c in GROUPS[:3] if re.search(p, ql)), None)
+            if role == "Process Owner" and not re.search(r"process[- ]?owner", ql):
+                role = None  # plain "owner" stays broad: any role
+            for c in ([role] if role else PEOPLE): m |= df[c].astype(str).str.contains(n, regex=False)
+            if role:
+                w = re.sub(next(p for p, c in GROUPS if c == role), " ", w)
+            filters.append((role or "Person", n)); masks.append(m); break
     # applications and T-codes
     apps = set()
     for v in df["Applications Used"].astype(str):
@@ -205,28 +223,52 @@ def _run(index, q: str, limit: int = 10) -> Result:
             metric = c; w = re.sub(p, " ", w); break
     sup = re.search(SUP, ql)
     asc = bool(re.search(ASC, ql))
-    gcol = next((c for p, c in GROUPS if re.search(p, ql)), None)
-    if gcol and gcol in dict(filters) and len(filters) and not re.search(TRIG, ql) and not sup: gcol = None
+    gpat, gcol = next(((p, c) for p, c in GROUPS if re.search(p, ql)), (None, None))
+    trig = bool(re.search(TRIG, ql))
     is_count = bool(re.search(r"how many|number of|\bcount\b|total number", ql))
+    pinned = {c for c, _ in filters}
+    if gcol and not trig and (gcol in pinned or (gcol in PEOPLE and pinned & set(PEOPLE + ["Person"]))):
+        gcol = None  # the column is already a filter ("use cases owned by X"), so it is not a breakdown
     agg_fn = "mean" if re.search(r"average|avg|mean", ql) else "sum"
     agg_words = bool(re.search(r"total|sum|overall|how much|average|avg|mean|combined", ql))
     sub = sub.copy()
 
-    # group-by
-    if gcol and (re.search(TRIG, ql) or sup):
-        s = sub.copy()
-        if gcol == "__app":
-            s = s.assign(_g=s["Applications Used"].astype(str).str.split(",")).explode("_g"); s["_g"] = s["_g"].str.strip()
+    def keywords(text):
+        return [t.strip(".-/&") for t in _tok(text)
+                if t.strip(".-/&") and t not in GENERIC and not re.fullmatch(r"\d+", t)]
+
+    # group-by: "X wise / per X", "most X", or a question that is only about the column itself
+    grouped = False
+    if gcol:
+        rest = keywords(re.sub(gpat, " ", w))
+        asks = is_count or bool(re.search(r"\bwhich\b|\bwho\b|\blist\b|\bshow\b|\bwhat\b|\ball\b", ql))
+        grouped = trig or bool(sup) or (asks and not rest)
+    if grouped:
+        s, used, ignored = sub.copy(), [], []
+        for t in rest:  # other words in the question narrow the rows ("invoice use cases per owner")
+            hit = _mentions(s, t)
+            if hit.any(): s = s[hit]; used.append(t)
+            else: ignored.append(t)
+        if used: ftxt = f" (filters: {'; '.join(filter(None, [flabel, 'mentions ' + ' + '.join(used)]))})"
+        if s.empty: return Result("none", f"{NONE_MSG}{ftxt}")
+        total = len(s)
+        if gcol in MULTI:
+            s = s.assign(_g=s[MULTI[gcol]].astype(str).str.split(",")).explode("_g")
+            s["_g"] = s["_g"].str.strip()
+            s = s.drop_duplicates(["Use Case ID", "_g"])  # same name twice in one cell counts once
         elif gcol == "__year": s["_g"] = s["_gl"].dt.year.astype("Int64").astype(str)
         elif gcol == "__quarter": s["_g"] = s["_gl"].dt.year.astype("Int64").astype(str) + " Q" + s["_gl"].dt.quarter.astype("Int64").astype(str)
         else: s["_g"] = s[gcol].astype(str)
+        s["_g"] = s["_g"].astype(str).str.strip().replace("", "(blank)")
         s["_fte"] = pd.to_numeric(s["FTE Saved"], errors="coerce"); s["_net"] = pd.to_numeric(s["Net Annual Benefit (USD)"], errors="coerce")
         s["_m"] = pd.to_numeric(s[metric], errors="coerce") if metric else 1
-        g = s.groupby("_g").agg(**{"Use Cases": ("Use Case ID", "nunique"), "FTE Saved": ("_fte", "sum"), "Net Annual Benefit (USD)": ("_net", "sum"), "_m": ("_m", agg_fn)})
-        g = g.round(2).reset_index().rename(columns={"_g": gcol.strip("_").title() if gcol.startswith("__") else gcol})
+        gname = {"__app": "Application", "__year": "Year", "__quarter": "Quarter"}.get(gcol, gcol)
+        g = s.groupby("_g").agg(**{"Use Cases": ("Use Case ID", "nunique"), "FTE Saved": ("_fte", "sum"),
+                                   "Net Annual Benefit (USD)": ("_net", "sum"), "_m": ("_m", agg_fn),
+                                   "Use Case IDs": ("Use Case ID", lambda x: ", ".join(sorted(set(x))))})
+        g = g.round(2).reset_index().rename(columns={"_g": gname})
         key = "_m" if metric else "Use Cases"
-        g = g.sort_values(key, ascending=asc if sup else False)
-        gname = g.columns[0]
+        g = g.sort_values([key, gname], ascending=[asc if sup else False, True])
         if metric:
             mcol = f"{metric} ({agg_fn})"
             g = g.rename(columns={"_m": mcol})
@@ -235,11 +277,16 @@ def _run(index, q: str, limit: int = 10) -> Result:
                    if sup else f"{metric} ({agg_fn}) by **{gname}**{ftxt}.")
         else:
             g = g.drop(columns="_m")
-            top = g.iloc[0]
-            ans = (f"**{gname}** with the {'fewest' if asc else 'most'} use cases{ftxt}: **{top[gname]}** ({int(top['Use Cases'])})." if sup
-                   else f"**{int(g['Use Cases'].sum()) if gcol != '__app' else len(sub)} use cases** by {gname}{ftxt}.")
-        if gcol == "__app": ans += " (A use case can use several applications, so rows add up to more than the total.)"
-        return Result("group", ans, table=g.reset_index(drop=True))
+            best = int(g["Use Cases"].iloc[0])
+            names = ", ".join(f"**{n}**" for n in g[g["Use Cases"] == best][gname])
+            if sup:
+                ans = f"**{gname}** with the {'fewest' if asc else 'most'} use cases{ftxt}: {names} ({best})."
+            else:
+                ans = f"**{total} use cases** across **{len(g)}** values of **{gname}**{ftxt}. Highest: {names} ({best})."
+        if gcol in MULTI: ans += f" (A use case can have several values of {gname}, so rows add up to more than the total.)"
+        res = Result("group", ans, table=g.reset_index(drop=True))
+        if ignored: res.note = f"Not found in the tracker, so not applied: {', '.join(ignored)}."
+        return res
 
     # top-N rows by metric
     if sup and metric:
@@ -250,14 +297,23 @@ def _run(index, q: str, limit: int = 10) -> Result:
         return Result("rank", f"{'Lowest' if asc else 'Highest'} {len(s)} use cases by **{metric}**{ftxt}.", table=t.reset_index(drop=True), rows=s)
 
     # scalar count / sum
-    resid = [t for t in _tok(w) if t not in GENERIC and not re.fullmatch(r"\d+", t)]
+    resid = keywords(w)
     if metric and agg_words and not resid:
         v = pd.to_numeric(sub[metric], errors="coerce")
         val = v.mean() if agg_fn == "mean" else v.sum()
         return Result("scalar", f"**{agg_fn.title() if agg_fn == 'mean' else 'Total'} {metric}: {round(float(val), 2) if pd.notna(val) else 0}** across {len(sub)} use cases{ftxt}.", table=_show(sub), rows=sub)
     if is_count and not resid:
         if sub.empty: return Result("none", f"{NONE_MSG} (0 use cases{ftxt}.)")
-        return Result("count", f"**{len(sub)} use cases**{ftxt}.", table=_show(sub), rows=sub)
+        return Result("count", f"**{len(sub)} use case{'' if len(sub) == 1 else 's'}**{ftxt}.", table=_show(sub), rows=sub)
+
+    if is_count and resid and not (metric and agg_words):
+        hit, label = sub, []
+        for t in resid:
+            hit = hit[_mentions(hit, t)]; label.append(t)
+        text = "; ".join(filter(None, [flabel, "mentions " + " + ".join(label)]))
+        if hit.empty:
+            return Result("none", f"{NONE_MSG} (0 use cases; filters: {text}.)")
+        return Result("count", f"**{len(hit)} use case{'' if len(hit) == 1 else 's'}** (filters: {text}).", table=_show(hit), rows=hit)
 
     # ---- 4. list or semantic
     if not resid:
@@ -274,8 +330,16 @@ def _run(index, q: str, limit: int = 10) -> Result:
     keep = scores[scores >= max(0.35 * best, 0.02)].sort_values(ascending=False)
     total = len(keep); keep = keep.head(limit)
     s = df.loc[keep.index].copy(); s.insert(0, "Match Score", keep.round(3).values)
-    ans = f"**{total} related use cases** found for “{q.strip()}”{ftxt}" + (f"; showing the best {len(s)}." if total > len(s) else ".")
+    ans = f"**{total} related use case{'' if total == 1 else 's'}** found for “{q.strip()}”{ftxt}" + (f"; showing the best {len(s)}." if total > len(s) else ".")
     return Result("semantic", ans, table=_show(s, True), rows=s)
+
+
+def _mentions(d, word):
+    """Rows whose searchable text contains the word (or a synonym), matched from the start of a word."""
+    text = d[[c for c in SEARCH_COLS if c in d.columns]].astype(str).agg(" | ".join, axis=1).str.lower()
+    forms = {word, SYN.get(word, word)}
+    forms |= {f[:-1] for f in forms if len(f) > 3 and f.endswith("s")}
+    return text.str.contains("|".join(rf"(?<![a-z0-9]){re.escape(f)}" for f in forms), regex=True)
 
 
 def _show(d, score=False):

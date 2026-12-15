@@ -1,9 +1,10 @@
+import hashlib
 import io
-import re
 import pandas as pd
 import streamlit as st
 from data import load_data, UseCaseIndex, brief
 from query_engine import run_query
+from voice import transcribe, groq_key
 
 st.set_page_config(page_title="Intelligent Usecase Search Agent", page_icon="🔎", layout="wide")
 st.markdown("""<style>
@@ -87,6 +88,27 @@ for i, ex in enumerate(EXAMPLES):
         st.session_state.q = ex
         st.session_state.go = True
 
+# ---------- voice input (must run before the text box so the transcript can fill it) ----------
+audio = st.audio_input("🎤 Or ask by voice: click the mic, speak, then click stop", key="mic")
+stt_key = groq_key(secret("STT_API_KEY"), api_key, model)
+st.caption("Your recording is sent to Groq for transcription." if stt_key else "Your recording is transcribed by this app itself.")
+if audio is not None:
+    data = audio.getvalue()
+    digest = hashlib.sha1(data).hexdigest()
+    if digest != st.session_state.get("last_audio"):  # transcribe each recording only once
+        try:
+            with st.spinner("Transcribing..."):
+                text = transcribe(data, stt_key, secret("STT_MODEL", "whisper-large-v3-turbo"),
+                                  secret("STT_LOCAL_SIZE", "base"))
+            st.session_state.last_audio = digest
+            if text:
+                st.session_state.q = text
+                st.session_state.go = True
+            else:
+                st.warning("I could not hear any speech. Please record again.")
+        except Exception as e:
+            st.warning(f"Voice input failed. You can still type your question.\n\n{e}")
+
 q = st.text_input("Ask about any use case", key="q", placeholder="e.g. Which GxP use cases use OCR and who owns them?")
 go = st.button("🔎 Find use cases", type="primary") or st.session_state.pop("go", False)
 
@@ -110,6 +132,7 @@ if go and q.strip():
             with st.spinner("AI is summarising the matches..."):
                 summary = ask(q, ctx, model, api_key, base_url if local else "")
             st.subheader("🤖 AI summary (based only on the records above)")
+            st.caption(f"Covers the top {len(res.rows.head(8))} matches only, not the whole tracker.")
             st.markdown(summary)
         except Exception as e:
             st.warning(f"The AI summary is unavailable (check the API key and model name). The answer and table above are unaffected.\n\n{e}")

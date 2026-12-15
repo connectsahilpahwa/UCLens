@@ -16,7 +16,8 @@ def ask(question: str, context: str, model: str, api_key: str, base_url: str = "
         llm=llm, verbose=False, allow_delegation=False)
     task = Task(
         description=(f"Question: {question}\n\nRecords from the tracker (the ONLY allowed source):\n{context}\n\n"
-                     "Rules: answer only from these records; cite IDs; if the records do not answer the question say "
+                     "Rules: answer only from these records; cite IDs; these are only the closest search matches, NOT the whole "
+                     "tracker, so never count, total, rank or say that nothing else exists; if the records do not answer the question say "
                      "'No result found in the use case tracker details.'; do not add outside knowledge."),
         expected_output="A concise markdown summary (max 150 words) naming the best matching use cases with IDs and why they match.",
         agent=agent)

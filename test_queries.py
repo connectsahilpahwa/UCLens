@@ -104,6 +104,26 @@ t("which use cases involve human approval", lambda r: len(r.rows) > 0)
 t("how many use cases per use case type", lambda r: grp(r, 0) == ty.value_counts().to_dict())
 t("pharma complaint handling", lambda r: any("Complaint" in n for n in r.rows["Use Case Name"][:3]))
 
+# ---- ownership / breakdown questions (regressions)
+own = df["Process Owner"].value_counts().to_dict()
+split = lambda col: pd.Series([n for v in df[col] for n in {x.strip() for x in v.split(",")}]).value_counts().to_dict()
+dev = "Bot / Solution Owner (Developer)"
+for q in ['want to know which "Process Owner" have how many usecases', "how many use cases per process owner",
+          "give me owner wise use case count", "Process-owner-wise count of use cases", "list all process owners",
+          "which process owners have how many use cases?", "how many process owners are there", "count of use cases for every owner"]:
+    t(q, lambda r: r.kind == "group" and r.table.columns[0] == "Process Owner" and grp(r, 0) == own)
+t("who owns the most use cases", lambda r: r.table.columns[0] == "Process Owner" and f"({max(own.values())})" in r.answer
+  and all(n in r.answer for n, c in own.items() if c == max(own.values())))
+t("how many use cases does each developer have", lambda r: grp(r, 0) == split(dev))
+t("count of use cases for every SME", lambda r: grp(r, 0) == split("Process SMEs"))
+t("how many SOX use cases does each process owner have", lambda r: grp(r, 0) == df[cp.isin(["SOX", "SOX + GxP"])]["Process Owner"].value_counts().to_dict())
+t("which process areas have how many use cases", lambda r: grp(r, 0) == df["Process Area"].value_counts().to_dict())
+t("which platforms do we use and how many", lambda r: grp(r, 0) == df["Automation Platform"].value_counts().to_dict())
+t(f"how many use cases does {person} own as process owner", lambda r: ids(r) == want(df["Process Owner"].str.contains(person, regex=False)))
+t("I.A. 14", lambda r: r.kind == "detail" and "IA.014" in r.answer)
+blob = df.astype(str).agg(" | ".join, axis=1).str.lower()
+t("how many use cases use OCR", lambda r: r.kind == "count" and 0 < len(r.rows) <= blob.str.contains(r"\bocr").sum())
+
 fails = 0
 for q, fn, msg in T:
     try:
