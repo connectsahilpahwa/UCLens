@@ -1,4 +1,5 @@
 import io
+import re
 import pandas as pd
 import streamlit as st
 from data import load_data, UseCaseIndex, SHOW_COLS
@@ -103,17 +104,24 @@ if go and q.strip():
             st.session_state.hist.append((q, ans))
             st.markdown(ans)
         except Exception as e:
-            st.warning(f"The AI agent hit a problem (is Ollama running and the model pulled?). Showing search results only.\n\n{e}")
+            st.warning(f"The AI agent hit a problem (check the API key and model name, or Ollama if you use a local model). Showing search results only.\n\n{e}")
     else:
         st.info("No LLM key set, so showing ranked search results only. Add a free key in the sidebar to enable the agent.")
-    st.subheader("📋 Top matching use cases")
-    if res.empty:
-        st.write("No matches. Try different words (application, T-code, process, business unit).")
-    else:
-        st.dataframe(res[["Match Score"] + [c for c in SHOW_COLS if c in res.columns]], hide_index=True, use_container_width=True)
-        for _, r in res.iterrows():
-            with st.expander(f"{r['Use Case ID']}  |  {r['Use Case Name']}"):
-                st.write(r["Description (As-Is Process & Automation Scope)"])
-                st.caption(f"Technical: {r['Key Technical Components (T-codes / OCR / AI)']}")
+    is_agg = bool(re.search(r"\b(how many|count|number of|total|breakdown|distribution|per)\b", q, re.I))
+    show = True
+    if is_agg:
+        st.caption("This looks like a counting question: the answer above comes from an exact count of the tracker. "
+                   "Keyword matches are not meaningful here, so they are hidden by default.")
+        show = st.checkbox("Show keyword matches anyway", value=False)
+    if show:
+        st.subheader("📋 Top matching use cases")
+        if res.empty:
+            st.write("No matches. Try different words (application, T-code, process, business unit).")
+        else:
+            st.dataframe(res[["Match Score"] + [c for c in SHOW_COLS if c in res.columns]], hide_index=True, use_container_width=True)
+            for _, r in res.iterrows():
+                with st.expander(f"{r['Use Case ID']}  |  {r['Use Case Name']}"):
+                    st.write(r["Description (As-Is Process & Automation Scope)"])
+                    st.caption(f"Technical: {r['Key Technical Components (T-codes / OCR / AI)']}")
 elif go:
     st.warning("Please type a question first.")
