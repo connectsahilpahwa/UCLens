@@ -3,6 +3,6 @@ pandas>=2.0
 openpyxl>=3.1
 scikit-learn>=1.4
 crewai[litellm]>=0.108
-litellm>=1.50
 msal>=1.28
 requests>=2.31
+litellm>=1.50

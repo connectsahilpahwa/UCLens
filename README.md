@@ -4,7 +4,14 @@
 **Stack (all free):** Streamlit UI · CrewAI agent (2 tools) · TF-IDF retrieval (scikit-learn, no paid embeddings) ·
 Groq or Google Gemini free-tier LLM · GitHub · Streamlit Community Cloud.
 
-## How it works
+## How it works (v2: reliable answers)
+Counts, lists, filters, rankings and ID lookups are computed **deterministically** in `query_engine.py` (pandas), so numbers
+and rows are always exact. The CrewAI agent (`agent.py`) only writes an optional short summary for open-ended
+(semantic) questions, using the records already retrieved. Typos are auto-corrected, and no match returns
+"No result found in the use case tracker details."
+Run `python test_queries.py` to execute 84 test questions against the data (all must pass) before each deployment.
+
+## How it worked in v1 (kept for reference)
 Question -> CrewAI agent -> picks a tool:
 - `search_usecases`: semantic keyword search over name, description, T-codes, OCR/AI, apps (TF-IDF, 1-2 word phrases)
 - `filter_usecases`: exact filters and counts (business unit, phase, compliance, geography, owner...)
@@ -18,8 +25,8 @@ still works (search-only) if the LLM key is missing or rate-limited.
 3. Run locally only (do not deploy to Streamlit Cloud with confidential data). Telemetry is switched off in the code.
 
 ## 1. (Optional, cloud) Get a free LLM key (pick one)
-- **Groq** (recommended, fast): console.groq.com -> sign up -> API Keys -> Create. Model: `groq/llama-3.3-70b-versatile`
-  (if you hit rate limits use `groq/llama-3.1-8b-instant`).
+- **Groq** (recommended, fast): console.groq.com -> sign up -> API Keys -> Create. Model: `groq/openai/gpt-oss-120b`
+  (Groq changes its model list often; if you get a "not found" error, check console.groq.com/docs/models for a current model ID).
 - **Google Gemini**: aistudio.google.com -> Get API key. Model: `gemini/gemini-2.0-flash`.
 Free tiers have rate limits and can change; check the provider's current limits.
 
@@ -47,7 +54,7 @@ git push -u origin main
 3. **Advanced settings** -> Python version **3.11** -> paste in **Secrets**:
    ```toml
    LLM_API_KEY = "your-key"
-   LLM_MODEL = "groq/llama-3.3-70b-versatile"
+   LLM_MODEL = "groq/openai/gpt-oss-120b"
    ```
 4. **Deploy**. First build takes a few minutes (CrewAI is a large install). You get a URL like `https://<name>.streamlit.app`.
 5. Restrict viewers: app **Settings -> Sharing** and invite specific emails if you do not want it public.

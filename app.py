@@ -2,7 +2,8 @@ import io
 import re
 import pandas as pd
 import streamlit as st
-from data import load_data, UseCaseIndex, SHOW_COLS
+from data import load_data, UseCaseIndex, brief
+from query_engine import run_query
 
 st.set_page_config(page_title="Intelligent Usecase Search Agent", page_icon="🔎", layout="wide")
 st.markdown("""<style>
@@ -25,7 +26,7 @@ with st.sidebar:
     st.header("Settings")
     up = st.file_uploader("Use your own tracker (.xlsx)", type="xlsx",
                           help="Must follow the same layout as the sample: sheet 'Use Case Tracker', headers on row 2.")
-    k = st.slider("Results to show", 3, 10, 5)
+    k = st.slider("Max matches to show", 3, 30, 10)
     model = st.text_input("LLM model", secret("LLM_MODEL", "ollama/llama3.1:8b"),
                           help="ollama/... runs fully on your machine (recommended for confidential data).")
     base_url = st.text_input("Local LLM URL (Ollama)", secret("OLLAMA_URL", "http://localhost:11434"))
@@ -89,39 +90,34 @@ for i, ex in enumerate(EXAMPLES):
 q = st.text_input("Ask about any use case", key="q", placeholder="e.g. Which GxP use cases use OCR and who owns them?")
 go = st.button("🔎 Find use cases", type="primary") or st.session_state.pop("go", False)
 
-if "hist" not in st.session_state:
-    st.session_state.hist = []
-
 if go and q.strip():
-    res = index.search(q, k=k)
-    st.subheader("🤖 Agent answer")
-    if api_key or local:
+    res = run_query(index, q, limit=k)
+    if res.note:
+        st.info(res.note)
+    st.subheader("✅ Answer")
+    if res.kind == "none":
+        st.markdown(res.answer)
+        st.caption("Tips: name an application (SAP, Salesforce), a T-code (MIRO), a business unit, a phase, or ask 'how many use cases per business unit?'")
+    else:
+        st.markdown(res.answer)
+    if res.table is not None and len(res.table):
+        st.dataframe(res.table, hide_index=True, use_container_width=True)
+        st.download_button("⬇️ Download table (CSV)", res.table.to_csv(index=False), "uclens_results.csv", "text/csv")
+    if res.kind == "semantic" and (api_key or local):
         try:
             from agent import ask
-            history = "\n".join(f"Q: {a}\nA: {b[:300]}" for a, b in st.session_state.hist[-2:])
-            with st.spinner("Agent is searching the tracker..."):
-                ans = ask(index, q, history, model, api_key, base_url if local else "")
-            st.session_state.hist.append((q, ans))
-            st.markdown(ans)
+            ctx = "\n".join(brief(r) for _, r in res.rows.head(8).iterrows())
+            with st.spinner("AI is summarising the matches..."):
+                summary = ask(q, ctx, model, api_key, base_url if local else "")
+            st.subheader("🤖 AI summary (based only on the records above)")
+            st.markdown(summary)
         except Exception as e:
-            st.warning(f"The AI agent hit a problem (check the API key and model name, or Ollama if you use a local model). Showing search results only.\n\n{e}")
-    else:
-        st.info("No LLM key set, so showing ranked search results only. Add a free key in the sidebar to enable the agent.")
-    is_agg = bool(re.search(r"\b(how many|count|number of|total|breakdown|distribution|per)\b", q, re.I))
-    show = True
-    if is_agg:
-        st.caption("This looks like a counting question: the answer above comes from an exact count of the tracker. "
-                   "Keyword matches are not meaningful here, so they are hidden by default.")
-        show = st.checkbox("Show keyword matches anyway", value=False)
-    if show:
-        st.subheader("📋 Top matching use cases")
-        if res.empty:
-            st.write("No matches. Try different words (application, T-code, process, business unit).")
-        else:
-            st.dataframe(res[["Match Score"] + [c for c in SHOW_COLS if c in res.columns]], hide_index=True, use_container_width=True)
-            for _, r in res.iterrows():
-                with st.expander(f"{r['Use Case ID']}  |  {r['Use Case Name']}"):
-                    st.write(r["Description (As-Is Process & Automation Scope)"])
-                    st.caption(f"Technical: {r['Key Technical Components (T-codes / OCR / AI)']}")
+            st.warning(f"The AI summary is unavailable (check the API key and model name). The answer and table above are unaffected.\n\n{e}")
+    if res.kind in ("semantic", "list", "rank") and res.rows is not None:
+        st.subheader("📄 Details")
+        for _, r in res.rows.head(10).iterrows():
+            with st.expander(f"{r['Use Case ID']}  |  {r['Use Case Name']}"):
+                st.write(r["Description (As-Is Process & Automation Scope)"])
+                st.caption(f"Technical: {r['Key Technical Components (T-codes / OCR / AI)']}")
 elif go:
     st.warning("Please type a question first.")
