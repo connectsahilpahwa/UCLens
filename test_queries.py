@@ -124,6 +124,30 @@ t("I.A. 14", lambda r: r.kind == "detail" and "IA.014" in r.answer)
 blob = df.astype(str).agg(" | ".join, axis=1).str.lower()
 t("how many use cases use OCR", lambda r: r.kind == "count" and 0 < len(r.rows) <= blob.str.contains(r"\bocr").sum())
 
+# ---- T-code questions (every code in the tracker, several phrasings)
+tech = df["Key Technical Components (T-codes / OCR / AI)"]
+has = lambda c: want(tech.str.contains(rf"(?<![A-Za-z0-9_]){c}(?![A-Za-z0-9_])", case=False))
+codes = sorted({c for v in tech for part in __import__("re").findall(r"SAP[^:;]*:\s*([^;]+)", v)
+                for c in __import__("re").findall(r"\b[A-Z][A-Z0-9_/\-]{2,}\b", part)})
+for f in ["which all usecases use t-code of {}", "use cases using {}", "which use cases use transaction {}",
+          "how many use cases use T code {}", "{}", "tcode {} used where"]:
+    t(f"T-code sweep: {f}", lambda r, f=f: all(ids(R(f.format(c), 200)) == has(c) for c in codes))
+t("which all usecases use t-code of MR11", lambda r: ids(r) == has("MR11") and "IA.004" in ids(r))
+t("use cases with t code MR 11", lambda r: ids(r) == has("MR11"))
+t("use cases using MIRO or MR11", lambda r: ids(r) == has("MIRO") | has("MR11"))
+t("use cases using MIRO and MR11", lambda r: ids(r) == has("MIRO") & has("MR11"))
+t("which use cases use t-code MR99", lambda r: r.kind == "none")
+t("how many blockchain use cases in HR on hold", lambda r: r.kind == "none")
+
+# ---- named use case + column, extra breakdowns, exact-before-approximate
+row = df[df["Use Case ID"] == "IA.004"].iloc[0]
+t("what is the trigger for GR/IR account clearing", lambda r: r.kind == "detail" and row["Trigger"] in r.answer)
+t("who is the developer of GR/IR account clearing", lambda r: row["Bot / Solution Owner (Developer)"] in r.answer)
+t("data sensitivity wise count", lambda r: grp(r, 0) == df["Data Sensitivity"].value_counts().to_dict())
+t("how many use cases per run mode", lambda r: grp(r, 0) == df["Run Mode"].value_counts().to_dict())
+t("use cases with month-end close calendar", lambda r: "IA.004" in ids(r) and not r.approx)
+t("people leaving the company and their access removal zzz", lambda r: r.approx)
+
 fails = 0
 for q, fn, msg in T:
     try:

@@ -21,9 +21,12 @@ def groq_key(stt_key: str, llm_key: str, model: str) -> str:
     return ""
 
 
-def _groq(audio: bytes, key: str, stt_model: str) -> str:
+EXT = {"audio/webm": "webm", "audio/mp4": "mp4", "audio/ogg": "ogg", "audio/wav": "wav"}
+
+
+def _groq(audio: bytes, key: str, stt_model: str, mime: str) -> str:
     r = requests.post(GROQ_URL, headers={"Authorization": f"Bearer {key}"},
-                      files={"file": ("question.wav", audio, "audio/wav")},
+                      files={"file": (f"question.{EXT.get(mime, 'webm')}", audio, mime)},
                       data={"model": stt_model, "language": "en", "temperature": "0", "prompt": HINT}, timeout=60)
     r.raise_for_status()
     return r.json().get("text", "")
@@ -44,6 +47,7 @@ def _local(audio: bytes, size: str) -> str:
     return " ".join(s.text.strip() for s in segments)
 
 
-def transcribe(audio: bytes, key: str = "", stt_model: str = "whisper-large-v3-turbo", local_size: str = "base") -> str:
-    text = _groq(audio, key, stt_model) if key else _local(audio, local_size)
+def transcribe(audio: bytes, key: str = "", stt_model: str = "whisper-large-v3-turbo", local_size: str = "base",
+               mime: str = "audio/webm") -> str:
+    text = _groq(audio, key, stt_model, mime) if key else _local(audio, local_size)
     return " ".join(text.split()).rstrip(" .")

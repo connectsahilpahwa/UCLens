@@ -5,7 +5,7 @@ import datetime as dt
 from dataclasses import dataclass
 import pandas as pd
 from sklearn.metrics.pairwise import linear_kernel
-from data import SEARCH_COLS, SHOW_COLS, DESC, TECH
+from data import SHOW_COLS, DESC, TECH
 
 NONE_MSG = "**No result found in the use case tracker details.**"
 
@@ -17,6 +17,8 @@ class Result:
     table: pd.DataFrame = None
     rows: pd.DataFrame = None      # full rows (for expanders / LLM context)
     note: str = ""
+    approx: bool = False           # True when there is no exact match, so a meaning-based search should run
+    pool: pd.DataFrame = None      # rows that pass the exact filters
 
 
 GENERIC = set("""use case cases usecase usecases show list give find which what who whom tell about details detail me all any using uses used
@@ -70,6 +72,8 @@ GROUPS = [(r"\b(?:bot\s*/?\s*)?(?:solution|bot) owners?\b|\bdevelopers?\b", "Bot
           (r"\bgeograph(?:y|ies)\b|\bregions?\b|\bcountr(?:y|ies)\b|\blocations?\b", "Geography"),
           (r"\bcomplexity\b", "Complexity"), (r"\bimpact\b", "Business Impact"), (r"\bfeasibility\b", "Feasibility"),
           (r"\bplatforms?\b", "Automation Platform"), (r"\bprocess(?:es)?\b", "Process Area"), (r"\brag(?: status)?\b", "RAG Status"),
+          (r"\btriggers?\b", "Trigger"), (r"\brun modes?\b", "Run Mode"), (r"\b(?:data )?sensitivity\b", "Data Sensitivity"),
+          (r"\broi basis\b", "ROI Basis"),
           (r"\bapplications?\b|\bapps?\b", "__app"), (r"\bquarters?\b", "__quarter"), (r"\byears?\b", "__year")]
 MULTI = {"__app": "Applications Used", "Process SMEs": "Process SMEs",
          "Bot / Solution Owner (Developer)": "Bot / Solution Owner (Developer)"}  # comma-separated cells
@@ -77,6 +81,57 @@ SUP = r"\b(top|highest|largest|biggest|most|best|maximum|max|lowest|smallest|lea
 ASC = r"lowest|smallest|least|fewest|minimum|\bmin\b|bottom"
 TRIG = r"\b(per|by|each|every|wise|across|breakdown|split|distribution|grouped)\b"
 PEOPLE = ["Process Owner", "Process SMEs", "Bot / Solution Owner (Developer)"]
+
+
+def _whole(code):
+    return rf"(?<![a-z0-9_]){re.escape(code)}(?![a-z0-9_])"
+
+
+def _tcodes(column):
+    """Every transaction code listed in the technical-components column, lower case."""
+    codes = set()
+    for v in column.astype(str):
+        found = [t for t in re.findall(r"\b[A-Z][A-Z0-9_]{2,}\b", v) if re.search(r"\d", t)]
+        for part in re.findall(r"SAP[^:;]*:\s*([^;]+)", v):
+            found += re.findall(r"\b[A-Z][A-Z0-9_/\-]{2,}\b", part)
+        for c in found:
+            codes.add(c.lower())
+            codes.update(x.lower() for x in c.split("/") if len(x) > 3)
+    return codes
+
+
+FIELDS = [(r"trigger", "Trigger"), (r"run mode", "Run Mode"), (r"sensitivity", "Data Sensitivity"),
+          (r"human[- ]in|hitl", "Human-in-the-Loop"), (r"\bsmes?\b", "Process SMEs"), (r"developer|bot owner", "Bot / Solution Owner (Developer)"),
+          (r"\bowner|who owns", "Process Owner"), (r"go[- ]?live", "Go-Live Date (Actual / Planned)"), (r"start date|started", "Start Date"),
+          (r"\brag\b", "RAG Status"), (r"phase|\bstatus\b|stage", "Current Phase"), (r"platform", "Automation Platform"),
+          (r"application|\bapps?\b|systems?\b", "Applications Used"), (r"t[- ]?codes?|technical|transaction", "Key Technical Components (T-codes / OCR / AI)"),
+          (r"compliance", "Compliance"), (r"geograph|region|countr", "Geography"), (r"complexity", "Complexity"), (r"\bfte\b", "FTE Saved"),
+          (r"development cost", "Development Cost (USD)"), (r"run cost", "Annual Run Cost (USD)"), (r"net (annual )?benefit", "Net Annual Benefit (USD)"),
+          (r"payback", "Payback (months)"), (r"\broi\b", "3-Year ROI %"), (r"accuracy", "Output Accuracy %"), (r"success rate", "Bot Success Rate %"),
+          (r"exception rate", "Exception Rate %"), (r"volume", "Monthly Volume (transactions)"), (r"remarks?|milestone", "Remarks / Next Milestone"),
+          (r"business unit", "Business Unit"), (r"description|what does", "Description (As-Is Process & Automation Scope)")]
+
+
+def _field_answer(df, ql):
+    """'What is the trigger for GR/IR account clearing?' -> the value of that column for the named use case."""
+    if re.search(r"use ?cases\b|usecases|how many|\bper\b|wise\b", ql) or not re.search(r"\b(what|who|when|which|tell|give|show)\b", ql):
+        return None
+    cols = [c for p, c in FIELDS if c in df.columns and re.search(p, ql)]
+    if not cols:
+        return None
+    words = set(_tok(ql))
+    scored = []
+    for i, name in df["Use Case Name"].astype(str).items():
+        n = [t for t in _tok(name) if len(t) > 1]
+        hits = sum(t in words for t in n)
+        if hits >= 2 and (hits >= 3 or hits / len(n) >= 0.6):
+            scored.append((hits, hits / len(n), i))
+    scored.sort(reverse=True)
+    if not scored or (len(scored) > 1 and scored[0][:2] == scored[1][:2]):
+        return None
+    row = df.loc[scored[0][2]]
+    lines = "\n".join(f"- **{c}:** {row[c] if str(row[c]) != '' else 'not recorded'}" for c in cols)
+    return Result("detail", f"### {row['Use Case ID']}: {row['Use Case Name']}\n{lines}", rows=df.loc[[row.name]])
 
 
 def _tok(s):
@@ -117,6 +172,10 @@ def _run(index, q: str, limit: int = 10) -> Result:
                 f"- **Description:** {r[DESC]}")
         return Result("detail", "\n\n".join(cards), rows=hit)
 
+    named = _field_answer(df, ql)
+    if named:
+        return named
+
     # ---- 2. entity extraction (each match is consumed so it is not reused as a keyword)
     w = ql
     filters, masks = [], []
@@ -136,6 +195,23 @@ def _run(index, q: str, limit: int = 10) -> Result:
                 v.extend(x for x in vals if x not in v); masks[i] = df[col].isin(v); return
         filters.append((col, vals or ["(none)"]))
         masks.append(df[col].isin(vals) if vals else pd.Series(False, index=df.index))
+
+    # T-codes first, so no other rule can consume part of one
+    codes = _tcodes(df[TECH])
+    w = re.sub(r"\b([a-z_]{1,6}) (\d{1,3}[a-z]?)\b",                  # "MR 11" (typed or spoken) -> "mr11"
+               lambda m: m[1] + m[2] if m[1] + m[2] in codes else m[0], w)
+    found = [c for c in sorted(codes, key=len, reverse=True) if re.search(_whole(c), w)]
+    if found:
+        found.sort(key=w.find)
+        hits = [df[TECH].astype(str).str.lower().str.contains(_whole(c), regex=True) for c in found]
+        either = len(found) > 1 and re.search(r"\bor\b", w)
+        for c in sorted(found, key=len, reverse=True):
+            w = re.sub(_whole(c), " ", w)
+        m = hits[0]
+        for h in hits[1:]:
+            m = (m | h) if either else (m & h)
+        filters.append(("T-code", (" or " if either else " and ").join(c.upper() for c in found))); masks.append(m)
+    w = re.sub(r"\bt[\s\-]?codes?\b|\btransaction codes?\b" + (r"|\btransactions?\b" if found else ""), " ", w)
 
     # go-live dates
     if re.search(r"go[- ]?lives?|going live|goes live|launch\w*|planned for", w):
@@ -204,12 +280,6 @@ def _run(index, q: str, limit: int = 10) -> Result:
         if re.search(rf"(?<![a-z0-9]){re.escape(a)}(?![a-z0-9])", w):
             w = re.sub(rf"(?<![a-z0-9]){re.escape(a)}(?![a-z0-9])", " ", w)
             filters.append(("Application", a)); masks.append(df["Applications Used"].astype(str).str.lower().str.contains(a, regex=False))
-    tcodes = {t.lower() for v in df[TECH].astype(str) for t in re.findall(r"\b[A-Z][A-Z0-9_]{2,}\b", v) if re.search(r"\d", t) or t in {"MIRO", "FBL1N"}}
-    for t in _tok(w):
-        if t in tcodes:
-            w = re.sub(rf"\b{re.escape(t)}\b", " ", w)
-            filters.append(("T-code / component", t.upper())); masks.append(df[TECH].astype(str).str.lower().str.contains(t, regex=False))
-
     sub_mask = pd.Series(True, index=df.index)
     for m in masks: sub_mask &= m
     sub = df[sub_mask]
@@ -312,34 +382,56 @@ def _run(index, q: str, limit: int = 10) -> Result:
             hit = hit[_mentions(hit, t)]; label.append(t)
         text = "; ".join(filter(None, [flabel, "mentions " + " + ".join(label)]))
         if hit.empty:
-            return Result("none", f"{NONE_MSG} (0 use cases; filters: {text}.)")
+            return Result("none", f"{NONE_MSG} (0 use cases; filters: {text}.)", approx=True, pool=sub)
         return Result("count", f"**{len(hit)} use case{'' if len(hit) == 1 else 's'}** (filters: {text}).", table=_show(hit), rows=hit)
 
     # ---- 4. list or semantic
     if not resid:
         if not filters and not re.search(r"\ball\b|every|list|show", ql):
-            return Result("none", f"{NONE_MSG} Try naming an application, process, business unit, phase or T-code.")
+            return Result("none", f"{NONE_MSG} Try naming an application, process, business unit, phase or T-code.", approx=True)
         if sub.empty: return Result("none", f"{NONE_MSG}{ftxt}")
         fte = round(float(pd.to_numeric(sub["FTE Saved"], errors="coerce").sum()), 1)
-        return Result("list", f"**{len(sub)} use cases**{ftxt}. Total FTE saved: {fte}.", table=_show(sub), rows=sub)
+        return Result("list", f"**{len(sub)} use case{'' if len(sub) == 1 else 's'}**{ftxt}. Total FTE saved: {fte}.", table=_show(sub), rows=sub)
     qx = " ".join(resid + [SYN[t] for t in resid if t in SYN])
     scores = linear_kernel(index.vec.transform([qx]), index.matrix).ravel()
     scores = pd.Series(scores, index=index.df.index).reindex(df.index).where(sub_mask, 0)
+
+    # exact: every remaining word of the question is found in the row (any column)
+    hit = sub
+    for t in resid:
+        hit = hit[_mentions(hit, t)]
+    if len(hit):
+        order = scores.loc[hit.index].sort_values(ascending=False)
+        total = len(order); order = order.head(limit)
+        s = df.loc[order.index].copy(); s.insert(0, "Match Score", order.round(3).values)
+        ans = f"**{total} use case{'' if total == 1 else 's'}** match “{q.strip()}”{ftxt}" + (f"; showing the best {len(s)}." if total > len(s) else ".")
+        return Result("semantic", ans, table=_show(s, True), rows=s)
+
+    if found and len(sub):  # an exact T-code match is never discarded because of other words
+        return Result("list", f"**{len(sub)} use case{'' if len(sub) == 1 else 's'}**{ftxt}.", table=_show(sub), rows=sub,
+                      note=f"Not found in the tracker, so not applied: {', '.join(resid)}.")
     best = scores.max()
-    if best <= 0: return Result("none", f"{NONE_MSG}{ftxt}")
+    if best <= 0:
+        return Result("none", f"{NONE_MSG}{ftxt}", approx=not sub.empty, pool=sub)
     keep = scores[scores >= max(0.35 * best, 0.02)].sort_values(ascending=False)
     total = len(keep); keep = keep.head(limit)
     s = df.loc[keep.index].copy(); s.insert(0, "Match Score", keep.round(3).values)
     ans = f"**{total} related use case{'' if total == 1 else 's'}** found for “{q.strip()}”{ftxt}" + (f"; showing the best {len(s)}." if total > len(s) else ".")
-    return Result("semantic", ans, table=_show(s, True), rows=s)
+    return Result("semantic", ans, table=_show(s, True), rows=s, approx=True, pool=sub)
 
 
 def _mentions(d, word):
     """Rows whose searchable text contains the word (or a synonym), matched from the start of a word."""
-    text = d[[c for c in SEARCH_COLS if c in d.columns]].astype(str).agg(" | ".join, axis=1).str.lower()
+    if d.empty:
+        return pd.Series(False, index=d.index)
+    text = d.drop(columns=["_gl", "_g", "Match Score"], errors="ignore").astype(str).agg(" | ".join, axis=1).str.lower()
     forms = {word, SYN.get(word, word)}
     forms |= {f[:-1] for f in forms if len(f) > 3 and f.endswith("s")}
     return text.str.contains("|".join(rf"(?<![a-z0-9]){re.escape(f)}" for f in forms), regex=True)
+
+
+def show_table(d):
+    return _show(d)
 
 
 def _show(d, score=False):

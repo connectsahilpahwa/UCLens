@@ -43,8 +43,7 @@ def load_data(source="data/usecases.xlsx") -> pd.DataFrame:
 class UseCaseIndex:
     def __init__(self, df: pd.DataFrame):
         self.df = df
-        cols = [c for c in SEARCH_COLS if c in df.columns]
-        text = df[cols].astype(str).agg(" | ".join, axis=1)
+        text = df.astype(str).agg(" | ".join, axis=1)
         self.vec = TfidfVectorizer(stop_words="english", ngram_range=(1, 2), sublinear_tf=True,
                                    token_pattern=r"(?u)\b[\w\.\-/&]{2,}\b")
         self.matrix = self.vec.fit_transform(text)
@@ -70,8 +69,14 @@ class UseCaseIndex:
         return d
 
 
-def brief(row, desc_chars=380) -> str:
+def brief(row, desc_chars=380, question="") -> str:
+    """One compact line per record; columns the question names are added so any column can be answered."""
+    ql = question.lower()
+    extra = [c for c in row.index if c not in SHOW_COLS + [DESC, TECH, "Match Score"]
+             and (c in ("Process Area", "Trigger", "Remarks / Next Milestone")
+                  or any(w in ql for w in re.findall(r"[a-z]{4,}", c.lower())))]
+    more = "".join(f" | {c}: {row[c]}" for c in extra if str(row[c]) != "")
     return (f"{row['Use Case ID']} | {row['Use Case Name']} | BU: {row['Business Unit']} | Type: {row['Use Case Type']} | "
             f"Phase: {row['Current Phase']} | Compliance: {row['Compliance']} | Geo: {row['Geography']} | "
             f"Owner: {row['Process Owner']} | Go-live: {row['Go-Live Date (Actual / Planned)']} | FTE saved: {row['FTE Saved']} | "
-            f"Apps: {row['Applications Used']} | Tech: {row[TECH]} | Desc: {str(row[DESC])[:desc_chars]}")
+            f"Apps: {row['Applications Used']} | Tech: {row[TECH]} | Desc: {str(row[DESC])[:desc_chars]}{more}")

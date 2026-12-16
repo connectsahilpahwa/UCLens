@@ -4,20 +4,22 @@
 **Stack (all free):** Streamlit UI · CrewAI agent (2 tools) · TF-IDF retrieval (scikit-learn, no paid embeddings) ·
 Groq or Google Gemini free-tier LLM · GitHub · Streamlit Community Cloud.
 
-## Voice questions (mic)
-Click the mic under the examples, speak, click stop. The transcript fills the question box and the search runs.
-- `LLM_MODEL = "groq/..."`: works with no extra setup (same key, Groq Whisper).
-- Another cloud LLM: add `STT_API_KEY = "<Groq key>"` to Secrets.
-- Local / confidential mode: `pip install faster-whisper` (downloads the model on first use). On Streamlit Cloud,
-  add `faster-whisper` to `requirements.txt` if you have no Groq key.
-- The browser asks for microphone permission once. It needs `https://` or `localhost`.
+## Voice questions
+Click the mic inside the question box, speak, click it again. The text appears in the box and the search runs.
+The ✕ inside the box clears the text and the results.
+- `LLM_MODEL = "groq/..."`: works with no extra setup. Another cloud LLM: add `STT_API_KEY = "<Groq key>"`.
+- Local / confidential mode: `pip install faster-whisper`. The browser needs `https://` or `localhost`.
+
+## Exact match first, then meaning
+1. Exact: IDs, T-codes, filters, counts, a named use case's column value, or rows containing every word asked for.
+2. Otherwise the LLM suggests related terms, reads the closest records and picks the ones that answer the question.
+   Without an LLM key, keyword matches are shown instead. All tracker columns are searched.
 
 ## How it works (v2: reliable answers)
 Counts, lists, filters, rankings and ID lookups are computed **deterministically** in `query_engine.py` (pandas), so numbers
-and rows are always exact. The CrewAI agent (`agent.py`) only writes an optional short summary for open-ended
-(semantic) questions, using the records already retrieved. Typos are auto-corrected, and no match returns
+and rows are always exact. `agent.py` calls the LLM (through CrewAI) only when there is no exact match. Typos are auto-corrected, and no match returns
 "No result found in the use case tracker details."
-Run `python test_queries.py` to execute 101 test questions against the data (all must pass) before each deployment.
+Run `python test_queries.py` to execute 119 test questions against the data (all must pass) before each deployment.
 
 ## How it worked in v1 (kept for reference)
 Question -> CrewAI agent -> picks a tool:
